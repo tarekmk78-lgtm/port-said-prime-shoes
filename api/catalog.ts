@@ -54,7 +54,7 @@ export default async function handler(req: any, res: any) {
   ];
 
   const rows = (products ?? []).map((p: any) => {
-    const id = p.sku || p.id;
+    const id = p.id;
     const title = p.name_ar || p.name || "";
     const baseDesc = p.description_ar || p.description || title;
     const description = `${baseDesc} - توصيل مجاني واسترجاع خلال 14 يومًا.${whatsappText}`;
