@@ -14,6 +14,8 @@ import {
   Sparkles,
 } from 'lucide-react';
 
+const R2_PUBLIC_BASE_URL = 'https://pub-06f25ec9e1df4de1adb80f17a4b120fb.r2.dev';
+
 export function AdminProducts() {
   const { language } = useI18n();
   const [loading, setLoading] = useState(true);
@@ -22,21 +24,16 @@ export function AdminProducts() {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('');
 
-  // ✅ دالة مساعدة لبناء رابط الصورة الصحيح من Supabase Storage
+  // ✅ توجيه المسارات النسبية إلى Cloudflare R2 مع الإبقاء على الروابط الكاملة كما هي
   const getImageUrl = (imagePath: string | undefined) => {
     if (!imagePath) return 'https://placehold.co/48?text=No+Image';
-    
-    // لو الرابط كامل بالفعل (يبدأ بـ http) ارجعه كما هو
-    if (imagePath.startsWith('http')) return imagePath;
-    
-    // ✅ تم وضع رابط مشروعك الصحيح هنا
-    const SUPABASE_URL = 'https://poemsrlqhbweazwzmvau.supabase.co'; 
-    const BUCKET_NAME = 'product-images'; 
-    
-    // تنظيف المسار من أي slashes زائدة
+
+    if (imagePath.startsWith('http://') || imagePath.startsWith('https://')) {
+      return imagePath;
+    }
+
     const cleanPath = imagePath.replace(/^\/+|\/+$/g, '');
-    
-    return `${SUPABASE_URL}/storage/v1/object/public/${BUCKET_NAME}/${cleanPath}`;
+    return `${R2_PUBLIC_BASE_URL}/${cleanPath}`;
   };
 
   useEffect(() => {
@@ -98,7 +95,7 @@ export function AdminProducts() {
       if (error) throw error;
 
       toast.success(
-        language === 'ar' 
+        language === 'ar'
           ? (product.is_new ? 'تم الإزالة من وصل حديثاً' : 'تمت الإضافة إلى وصل حديثاً')
           : (product.is_new ? 'Removed from New Arrivals' : 'Added to New Arrivals')
       );
@@ -218,8 +215,7 @@ export function AdminProducts() {
                 <tr key={product.id} className="hover:bg-gray-50">
                   <td className="px-6 py-4">
                     <div className="flex items-center gap-4">
-                      {/* ✅ تم استخدام الدالة الجديدة هنا لعرض الصور بشكل صحيح */}
-                      <img 
+                      <img
                         src={getImageUrl(product.images?.[0])}
                         alt={product.name}
                         className="w-12 h-12 rounded-lg object-cover bg-gray-100"
@@ -263,7 +259,7 @@ export function AdminProducts() {
                       {product.stock_quantity}
                     </span>
                   </td>
-                  
+
                   <td className="px-6 py-4">
                     <button
                       onClick={() => toggleNewArrival(product)}
