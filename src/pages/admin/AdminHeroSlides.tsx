@@ -10,9 +10,10 @@ import { Plus, Trash2, Edit2, Video, Image as ImageIcon, MoveUp, MoveDown } from
 interface ImageUploaderProps {
   onUpload: (url: string) => void;
   currentImage?: string;
+  folder?: string;
 }
 
-function ImageUploader({ onUpload, currentImage = '' }: ImageUploaderProps) {
+function ImageUploader({ onUpload, currentImage = '', folder = 'hero' }: ImageUploaderProps) {
   const [uploading, setUploading] = useState(false);
   const [preview, setPreview] = useState(currentImage);
 
@@ -27,20 +28,27 @@ function ImageUploader({ onUpload, currentImage = '' }: ImageUploaderProps) {
     setUploading(true);
 
     try {
-      const fileName = `${Date.now()}-${file.name.replace(/\s+/g, '-')}`;
-      const { data, error } = await supabase.storage
-        .from('media')
-        .upload(fileName, file, { upsert: true });
+      const formData = new FormData();
+      formData.append('file', file);
+      formData.append('folder', folder);
 
-      if (error) throw error;
+      const res = await fetch('/api/upload-r2', {
+        method: 'POST',
+        body: formData,
+      });
 
-      const publicUrl = `${import.meta.env.VITE_SUPABASE_URL}/storage/v1/object/public/media/${data?.path ?? fileName}`;
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.url) {
+        throw new Error(data?.error || `Upload failed (${res.status})`);
+      }
+
+      const publicUrl: string = data.url;
       setPreview(publicUrl);
       onUpload(publicUrl);
-      toast.success('تم رفع الصورة بنجاح');
-    } catch (error) {
+      toast.success('تم رفع الصورة على R2 بنجاح');
+    } catch (error: any) {
       console.error('Error uploading image:', error);
-      toast.error('فشل في رفع الصورة');
+      toast.error(error?.message || 'فشل في رفع الصورة');
     } finally {
       setUploading(false);
       event.target.value = '';
@@ -129,11 +137,21 @@ export function AdminHeroSlides() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
+    const primaryMediaUrl =
+      formData.media_url_ar || formData.media_url_en || formData.media_url || '';
+
+    const payload = {
+      ...formData,
+      media_url: primaryMediaUrl,
+      media_url_ar: formData.media_url_ar || primaryMediaUrl,
+      media_url_en: formData.media_url_en || primaryMediaUrl,
+    };
+
     try {
       if (editingId) {
         const { error } = await supabase
           .from('hero_slides')
-          .update({ ...formData, updated_at: new Date().toISOString() })
+          .update({ ...payload, updated_at: new Date().toISOString() })
           .eq('id', editingId);
 
         if (error) throw error;
@@ -141,7 +159,7 @@ export function AdminHeroSlides() {
       } else {
         const { error } = await supabase
           .from('hero_slides')
-          .insert([{ ...formData, created_at: new Date().toISOString() }]);
+          .insert([{ ...payload, created_at: new Date().toISOString() }]);
 
         if (error) throw error;
         toast.success('تم إضافة العرض بنجاح');
@@ -177,7 +195,7 @@ export function AdminHeroSlides() {
 
   const handleMoveUp = async (index: number) => {
     if (index === 0) return;
-    
+
     const updatedSlides = [...slides];
     const temp = updatedSlides[index];
     updatedSlides[index] = updatedSlides[index - 1];
@@ -188,7 +206,7 @@ export function AdminHeroSlides() {
     });
 
     setSlides(updatedSlides);
-    
+
     await Promise.all(
       updatedSlides.map((slide) =>
         supabase
@@ -201,7 +219,7 @@ export function AdminHeroSlides() {
 
   const handleMoveDown = async (index: number) => {
     if (index === slides.length - 1) return;
-    
+
     const updatedSlides = [...slides];
     const temp = updatedSlides[index];
     updatedSlides[index] = updatedSlides[index + 1];
@@ -212,7 +230,7 @@ export function AdminHeroSlides() {
     });
 
     setSlides(updatedSlides);
-    
+
     await Promise.all(
       updatedSlides.map((slide) =>
         supabase
@@ -245,11 +263,19 @@ export function AdminHeroSlides() {
   };
 
   const handleMediaUploadAr = (url: string) => {
-    setFormData({ ...formData, media_url_ar: url });
+    setFormData((prev) => ({
+      ...prev,
+      media_url_ar: url,
+      media_url: url || prev.media_url,
+    }));
   };
 
   const handleMediaUploadEn = (url: string) => {
-    setFormData({ ...formData, media_url_en: url });
+    setFormData((prev) => ({
+      ...prev,
+      media_url_en: url,
+      media_url: prev.media_url || url,
+    }));
   };
 
   if (loading) {
@@ -344,32 +370,33 @@ export function AdminHeroSlides() {
             )}
           </div>
 
-          {/* ✅ قسم رفع الصورتين (عربي وإنجليزي) */}
           {formData.media_type === 'image' && (
             <div className="space-y-6">
               <div className="border border-gray-200 rounded-lg p-4 bg-gray-50">
                 <label className="block text-sm font-medium text-gray-700 mb-3">
-                  🇸🇦 صورة العرض (العربية) - الحذاء على اليسار، مساحة فارغة على اليمين
+                  صورة العرض (العربية) - الحذاء على اليسار، مساحة فارغة على اليمين
                 </label>
-                <ImageUploader 
-                  onUpload={handleMediaUploadAr} 
-                  currentImage={formData.media_url_ar || ''} 
+                <ImageUploader
+                  folder="hero"
+                  onUpload={handleMediaUploadAr}
+                  currentImage={formData.media_url_ar || ''}
                 />
                 <p className="text-xs text-gray-500 mt-2">
-                   نصيحة: استخدم صورة فيها الحذاء على اليسار ومساحة فارغة على اليمين للنص العربي
+                  نصيحة: استخدم صورة فيها الحذاء على اليسار ومساحة فارغة على اليمين للنص العربي
                 </p>
               </div>
 
               <div className="border border-gray-200 rounded-lg p-4 bg-gray-50">
                 <label className="block text-sm font-medium text-gray-700 mb-3">
-                  🇧 صورة العرض (English) - الحذاء على اليمين، مساحة فارغة على اليسار
+                  صورة العرض (English) - الحذاء على اليمين، مساحة فارغة على اليسار
                 </label>
-                <ImageUploader 
-                  onUpload={handleMediaUploadEn} 
-                  currentImage={formData.media_url_en || ''} 
+                <ImageUploader
+                  folder="hero"
+                  onUpload={handleMediaUploadEn}
+                  currentImage={formData.media_url_en || ''}
                 />
                 <p className="text-xs text-gray-500 mt-2">
-                  💡 Tip: Use an image with shoes on the right and empty space on the left for English text
+                  Tip: Use an image with shoes on the right and empty space on the left for English text
                 </p>
               </div>
             </div>
@@ -405,12 +432,10 @@ export function AdminHeroSlides() {
         </form>
       )}
 
-      {/* قائمة العروض */}
       <div className="grid gap-4">
         {slides.map((slide, index) => (
           <div key={slide.id} className="bg-white rounded-xl shadow-sm p-6">
             <div className="flex items-start gap-6">
-              {/* المعاينة */}
               <div className="w-32 h-24 rounded-lg overflow-hidden bg-gray-100 flex-shrink-0">
                 {slide.media_type === 'image' ? (
                   <img src={slide.media_url_ar || slide.media_url} alt="Slide AR" className="w-full h-full object-cover" />
@@ -421,7 +446,6 @@ export function AdminHeroSlides() {
                 )}
               </div>
 
-              {/* المعلومات */}
               <div className="flex-1">
                 <h3 className="font-semibold text-lg">
                   {language === 'ar' ? slide.title_ar : slide.title_en || slide.title_ar}
@@ -440,7 +464,6 @@ export function AdminHeroSlides() {
                 </div>
               </div>
 
-              {/* الأزرار */}
               <div className="flex items-center gap-2">
                 <button
                   onClick={() => handleMoveUp(index)}
