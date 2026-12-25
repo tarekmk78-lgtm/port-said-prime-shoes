@@ -7,9 +7,8 @@ import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
 import { Textarea } from '../../components/ui/Textarea';
 import { Modal } from '../../components/ui/Modal';
-import { ImageUploader } from '../../components/admin/ImageUploader';
 import toast from 'react-hot-toast';
-import { Plus, Pencil, Trash2, GripVertical, FolderOpen } from 'lucide-react';
+import { Plus, Pencil, Trash2, GripVertical, FolderOpen, Upload } from 'lucide-react';
 
 const emptyForm = {
   name: '',
@@ -22,6 +21,41 @@ const emptyForm = {
   sort_order: 0,
 };
 
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        resolve(reader.result);
+      } else {
+        reject(new Error('فشل في قراءة الملف'));
+      }
+    };
+    reader.onerror = () => reject(reader.error || new Error('خطأ أثناء قراءة الملف'));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function uploadCategoryImageToR2(file: File): Promise<string> {
+  const base64 = await fileToBase64(file);
+  const res = await fetch('/api/upload-r2', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      base64,
+      contentType: file.type || 'image/webp',
+      folder: 'categories',
+    }),
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.url) {
+    throw new Error(data?.error || `Upload failed (${res.status})`);
+  }
+
+  return data.url as string;
+}
+
 export function AdminCategories() {
   const { language } = useI18n();
   const [loading, setLoading] = useState(true);
@@ -30,6 +64,7 @@ export function AdminCategories() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState(emptyForm);
   const [saving, setSaving] = useState(false);
+  const [uploadingImage, setUploadingImage] = useState(false);
 
   useEffect(() => {
     fetchCategories();
@@ -73,6 +108,24 @@ export function AdminCategories() {
     setIsModalOpen(true);
   }
 
+  async function handleImageChange(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+
+    setUploadingImage(true);
+    try {
+      const url = await uploadCategoryImageToR2(file);
+      setForm((prev) => ({ ...prev, image_url: url }));
+      toast.success(language === 'ar' ? 'تم رفع الصورة على R2 بنجاح' : 'Uploaded to R2');
+    } catch (error: any) {
+      console.error(error);
+      toast.error(error?.message || (language === 'ar' ? 'فشل رفع الصورة' : 'Upload failed'));
+    } finally {
+      setUploadingImage(false);
+      event.target.value = '';
+    }
+  }
+
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
     setSaving(true);
@@ -107,7 +160,10 @@ export function AdminCategories() {
       toast.success(language === 'ar' ? 'تم الحذف' : 'Deleted');
       fetchCategories();
     } catch (error: any) {
-      toast.error(error.message || (language === 'ar' ? 'فشل الحذف — تأكد ألا توجد منتجات مرتبطة' : 'Delete failed — check linked products'));
+      toast.error(
+        error.message ||
+          (language === 'ar' ? 'فشل الحذف — تأكد ألا توجد منتجات مرتبطة' : 'Delete failed — check linked products')
+      );
     }
   }
 
@@ -143,7 +199,9 @@ export function AdminCategories() {
 
       <div className="bg-white rounded-xl shadow-sm overflow-hidden">
         {loading ? (
-          <div className="p-10 text-center text-gray-400">{language === 'ar' ? 'جارٍ التحميل...' : 'Loading...'}</div>
+          <div className="p-10 text-center text-gray-400">
+            {language === 'ar' ? 'جارٍ التحميل...' : 'Loading...'}
+          </div>
         ) : categories.length === 0 ? (
           <div className="p-10 text-center text-gray-400">
             <FolderOpen className="h-8 w-8 mx-auto mb-3" />
@@ -196,10 +254,16 @@ export function AdminCategories() {
                   </td>
                   <td className="px-4 py-3 text-right rtl:text-left">
                     <div className="flex items-center justify-end rtl:justify-start gap-2">
-                      <button onClick={() => openEdit(category)} className="p-2 hover:bg-gray-100 rounded-md text-gray-600">
+                      <button
+                        onClick={() => openEdit(category)}
+                        className="p-2 hover:bg-gray-100 rounded-md text-gray-600"
+                      >
                         <Pencil className="h-4 w-4" />
                       </button>
-                      <button onClick={() => handleDelete(category.id)} className="p-2 hover:bg-red-50 rounded-md text-red-600">
+                      <button
+                        onClick={() => handleDelete(category.id)}
+                        className="p-2 hover:bg-red-50 rounded-md text-red-600"
+                      >
                         <Trash2 className="h-4 w-4" />
                       </button>
                     </div>
@@ -215,7 +279,11 @@ export function AdminCategories() {
         isOpen={isModalOpen}
         onClose={() => setIsModalOpen(false)}
         size="lg"
-        title={editingId ? (language === 'ar' ? 'تعديل الفئة' : 'Edit Category') : (language === 'ar' ? 'فئة جديدة' : 'New Category')}
+        title={
+          editingId
+            ? (language === 'ar' ? 'تعديل الفئة' : 'Edit Category')
+            : (language === 'ar' ? 'فئة جديدة' : 'New Category')
+        }
       >
         <form onSubmit={handleSave} className="space-y-4">
           <div className="grid grid-cols-2 gap-4">
@@ -238,13 +306,25 @@ export function AdminCategories() {
             value={form.slug}
             onChange={(e) => setForm({ ...form, slug: e.target.value })}
           />
-          <ImageUploader
-            bucket="categories"
-            label={language === 'ar' ? 'صورة الفئة' : 'Category Image'}
-            multiple={false}
-            value={form.image_url ? [form.image_url] : []}
-            onChange={(urls) => setForm({ ...form, image_url: urls[0] || '' })}
-          />
+
+          <div className="space-y-3">
+            <label className="block text-sm font-medium text-gray-700">
+              {language === 'ar' ? 'صورة الفئة (R2)' : 'Category Image (R2)'}
+            </label>
+            {form.image_url && (
+              <div className="w-full h-40 overflow-hidden rounded-lg border border-gray-200 bg-gray-100">
+                <img src={form.image_url} alt="Category preview" className="w-full h-full object-cover" />
+              </div>
+            )}
+            <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-[#B8956E] bg-[#B8956E] px-4 py-2 text-sm font-medium text-white hover:bg-[#a77d55]">
+              <Upload className="h-4 w-4" />
+              <input type="file" accept="image/*" onChange={handleImageChange} className="hidden" />
+              {uploadingImage
+                ? (language === 'ar' ? 'جارٍ الرفع...' : 'Uploading...')
+                : (language === 'ar' ? 'رفع صورة على R2' : 'Upload to R2')}
+            </label>
+          </div>
+
           <div className="grid grid-cols-2 gap-4">
             <Textarea
               label={language === 'ar' ? 'الوصف (إنجليزي)' : 'Description (English)'}
@@ -275,7 +355,7 @@ export function AdminCategories() {
             <Button type="button" variant="outline" onClick={() => setIsModalOpen(false)}>
               {language === 'ar' ? 'إلغاء' : 'Cancel'}
             </Button>
-            <Button type="submit" disabled={saving}>
+            <Button type="submit" disabled={saving || uploadingImage}>
               {saving
                 ? (language === 'ar' ? 'جارٍ الحفظ...' : 'Saving...')
                 : (language === 'ar' ? 'حفظ' : 'Save')}
