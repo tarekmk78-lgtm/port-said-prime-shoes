@@ -1,5 +1,4 @@
 import React, { useRef, useState } from 'react';
-import { supabase } from '../../lib/supabase';
 import { useI18n } from '../../lib/i18n';
 import { Upload, X, Loader2, ImagePlus, GripVertical } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -21,7 +20,17 @@ import {
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 
-// مكون الصورة القابلة للسحب
+const R2_PUBLIC_BASE_URL = 'https://pub-06f25ec9e1df4de1adb80f17a4b120fb.r2.dev';
+
+function fileToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Failed to read file'));
+    reader.readAsDataURL(file);
+  });
+}
+
 function SortableImage({
   url,
   index,
@@ -60,8 +69,7 @@ function SortableImage({
         alt=""
         className="w-full h-full object-cover pointer-events-none"
       />
-      
-      {/* أيقونة السحب */}
+
       <div
         {...attributes}
         {...listeners}
@@ -70,7 +78,6 @@ function SortableImage({
         <GripVertical className="h-5 w-5 text-white" />
       </div>
 
-      {/* زر الحذف */}
       <button
         type="button"
         onClick={(e) => {
@@ -82,7 +89,6 @@ function SortableImage({
         <X className="h-3 w-3" />
       </button>
 
-      {/* رقم الترتيب */}
       <div className="absolute bottom-0 left-0 right-0 bg-black/60 text-white text-[10px] text-center py-0.5">
         {index + 1}
       </div>
@@ -91,7 +97,8 @@ function SortableImage({
 }
 
 interface ImageUploaderProps {
-  bucket: 'product-images' | 'category-images' | 'site-media' | 'brands';
+  bucket?: 'product-images' | 'category-images' | 'site-media' | 'brands';
+  folder?: string;
   value: string[];
   onChange: (urls: string[]) => void;
   multiple?: boolean;
@@ -99,7 +106,8 @@ interface ImageUploaderProps {
 }
 
 export function ImageUploader({
-  bucket,
+  bucket = 'product-images',
+  folder,
   value,
   onChange,
   multiple = true,
@@ -109,7 +117,6 @@ export function ImageUploader({
   const [uploading, setUploading] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // إعدادات السحب والإفلات
   const sensors = useSensors(
     useSensor(PointerSensor, {
       activationConstraint: {
@@ -121,6 +128,57 @@ export function ImageUploader({
     })
   );
 
+  async function uploadToR2(file: File): Promise<string> {
+    const validTypes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
+    if (!validTypes.includes(file.type)) {
+      throw new Error(
+        language === 'ar'
+          ? 'يرجى اختيار صورة JPG أو PNG أو WebP'
+          : 'Please choose a JPG, PNG, or WebP image'
+      );
+    }
+
+    if (file.size > 5 * 1024 * 1024) {
+      throw new Error(
+        language === 'ar'
+          ? 'حجم الصورة يجب أن يكون أقل من 5 ميجا'
+          : 'Image size must be under 5MB'
+      );
+    }
+
+    const base64 = await fileToDataUrl(file);
+    const targetFolder = (folder || (bucket === 'product-images' ? 'products' : bucket))
+      .replace(/^\/+|\/+$/g, '');
+
+    const response = await fetch('/api/upload-r2', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        base64,
+        contentType: file.type,
+        fileName: file.name,
+        folder: targetFolder,
+      }),
+    });
+
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(data?.error || 'Failed to upload to R2');
+    }
+
+    const publicUrl: string =
+      data?.url ||
+      (data?.key
+        ? `${R2_PUBLIC_BASE_URL}/${String(data.key).replace(/^\/+/, '')}`
+        : '');
+
+    if (!publicUrl) {
+      throw new Error('No public URL returned from R2 upload');
+    }
+
+    return publicUrl;
+  }
+
   async function handleFiles(files: FileList | null) {
     if (!files || files.length === 0) return;
     setUploading(true);
@@ -129,17 +187,8 @@ export function ImageUploader({
       const uploaded: string[] = [];
 
       for (const file of Array.from(files)) {
-        const ext = file.name.split('.').pop();
-        const path = `${crypto.randomUUID()}.${ext}`;
-
-        const { error: uploadError } = await supabase.storage
-          .from(bucket)
-          .upload(path, file, { cacheControl: '3600', upsert: false });
-
-        if (uploadError) throw uploadError;
-
-        const { data } = supabase.storage.from(bucket).getPublicUrl(path);
-        uploaded.push(data.publicUrl);
+        const url = await uploadToR2(file);
+        uploaded.push(url);
       }
 
       onChange(multiple ? [...value, ...uploaded] : uploaded);
@@ -149,13 +198,8 @@ export function ImageUploader({
     } catch (error: any) {
       console.error('Upload error:', error);
       toast.error(
-        error.message?.includes('not found')
-          ? language === 'ar'
-            ? 'لم يتم إنشاء حافظة التخزين بعد — تأكد من وجود bucket'
-            : 'Storage bucket not found yet'
-          : language === 'ar'
-          ? 'فشل رفع الصورة'
-          : 'Image upload failed'
+        error?.message ||
+          (language === 'ar' ? 'فشل رفع الصورة' : 'Image upload failed')
       );
     } finally {
       setUploading(false);
@@ -167,7 +211,6 @@ export function ImageUploader({
     onChange(value.filter((_, i) => i !== index));
   }
 
-  // معالجة نهاية السحب
   function handleDragEnd(event: DragEndEvent) {
     const { active, over } = event;
 
@@ -176,7 +219,7 @@ export function ImageUploader({
       const newIndex = value.findIndex((img) => img === over.id);
       const newOrder = arrayMove(value, oldIndex, newIndex);
       onChange(newOrder);
-      
+
       toast.success(
         language === 'ar' ? 'تم تغيير ترتيب الصور' : 'Image order updated'
       );
@@ -191,7 +234,6 @@ export function ImageUploader({
         </label>
       )}
 
-      {/* عرض الصور مع السحب والإفلات */}
       {value.length > 0 && (
         <div className="mb-3">
           <p className="text-xs text-gray-500 mb-2">
@@ -199,7 +241,7 @@ export function ImageUploader({
               ? 'اسحب الصور لتغيير ترتيبها (الصورة الأولى هي الصورة الرئيسية)'
               : 'Drag images to reorder (first image is the main image)'}
           </p>
-          
+
           <DndContext
             sensors={sensors}
             collisionDetection={closestCenter}
@@ -224,7 +266,6 @@ export function ImageUploader({
         </div>
       )}
 
-      {/* زر إضافة صور جديدة */}
       <div className="flex flex-wrap gap-3">
         <button
           type="button"
@@ -248,7 +289,7 @@ export function ImageUploader({
       <input
         ref={inputRef}
         type="file"
-        accept="image/*"
+        accept="image/jpeg,image/jpg,image/png,image/webp"
         multiple={multiple}
         onChange={(e) => handleFiles(e.target.files)}
         className="hidden"
@@ -257,8 +298,8 @@ export function ImageUploader({
       <p className="text-xs text-gray-400 flex items-center gap-1.5 mt-2">
         <Upload className="h-3 w-3" />
         {language === 'ar'
-          ? 'JPG, PNG حتى 5MB لكل صورة • اسحب لتغيير الترتيب'
-          : 'JPG, PNG up to 5MB each • Drag to reorder'}
+          ? 'JPG, PNG, WebP حتى 5MB لكل صورة • اسحب لتغيير الترتيب'
+          : 'JPG, PNG, WebP up to 5MB each • Drag to reorder'}
       </p>
     </div>
   );
