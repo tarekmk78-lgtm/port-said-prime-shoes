@@ -13,6 +13,21 @@ interface ImageUploaderProps {
   folder?: string;
 }
 
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        resolve(reader.result);
+      } else {
+        reject(new Error('فشل في قراءة الملف'));
+      }
+    };
+    reader.onerror = () => reject(reader.error || new Error('خطأ أثناء قراءة الملف'));
+    reader.readAsDataURL(file);
+  });
+}
+
 function ImageUploader({ onUpload, currentImage = '', folder = 'hero' }: ImageUploaderProps) {
   const [uploading, setUploading] = useState(false);
   const [preview, setPreview] = useState(currentImage);
@@ -28,13 +43,16 @@ function ImageUploader({ onUpload, currentImage = '', folder = 'hero' }: ImageUp
     setUploading(true);
 
     try {
-      const formData = new FormData();
-      formData.append('file', file);
-      formData.append('folder', folder);
+      const base64 = await fileToBase64(file);
 
       const res = await fetch('/api/upload-r2', {
         method: 'POST',
-        body: formData,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          base64,
+          contentType: file.type || 'image/webp',
+          folder,
+        }),
       });
 
       const data = await res.json().catch(() => ({}));
