@@ -1,5 +1,4 @@
 import { useState, useRef } from 'react';
-import { supabase } from '../lib/supabase';
 import { Upload, X, Loader2 } from 'lucide-react';
 import toast from 'react-hot-toast';
 
@@ -9,7 +8,22 @@ interface ImageUploaderProps {
   folder?: string;
 }
 
-export function ImageUploader({ onUpload, currentImage, folder = 'hero-images' }: ImageUploaderProps) {
+const R2_PUBLIC_BASE_URL = 'https://pub-06f25ec9e1df4de1adb80f17a4b120fb.r2.dev';
+
+function fileToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('تعذر قراءة ملف الصورة'));
+    reader.readAsDataURL(file);
+  });
+}
+
+export function ImageUploader({
+  onUpload,
+  currentImage,
+  folder = 'hero-images',
+}: ImageUploaderProps) {
   const [uploading, setUploading] = useState(false);
   const [preview, setPreview] = useState(currentImage || '');
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -17,13 +31,6 @@ export function ImageUploader({ onUpload, currentImage, folder = 'hero-images' }
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-
-    console.log('📁 بدء عملية الرفع:', {
-      fileName: file.name,
-      fileSize: file.size,
-      fileType: file.type,
-      folder: folder,
-    });
 
     const validTypes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
     if (!validTypes.includes(file.type)) {
@@ -39,38 +46,37 @@ export function ImageUploader({ onUpload, currentImage, folder = 'hero-images' }
     setUploading(true);
 
     try {
-      // إنشاء اسم فريد للملف
-      const fileExt = file.name.split('.').pop();
-      const fileName = `${folder}/${Date.now()}.${fileExt}`;
+      const base64 = await fileToDataUrl(file);
+      const cleanFolder = folder.replace(/^\/+|\/+$/g, '') || 'products';
 
-      console.log('📤 الرفع إلى bucket:', 'product-images');
-      console.log('📝 مسار الملف:', fileName);
-
-      // محاولة الرفع
-      const { data, error: uploadError } = await supabase.storage
-        .from('product-images')
-        .upload(fileName, file, {
-          cacheControl: '3600',
-          upsert: false,
+      const response = await fetch('/api/upload-r2', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          base64,
           contentType: file.type,
-        });
+          fileName: file.name,
+          folder: cleanFolder,
+        }),
+      });
 
-      if (uploadError) {
-        console.error('❌ خطأ في الرفع:', uploadError);
-        throw uploadError;
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(data?.error || 'فشل رفع الصورة إلى Cloudflare R2');
       }
 
-      console.log('✅ تم الرفع بنجاح:', data);
+      const publicUrl: string =
+        data?.url ||
+        (data?.key
+          ? `${R2_PUBLIC_BASE_URL}/${String(data.key).replace(/^\/+/, '')}`
+          : '');
 
-      // الحصول على الرابط العام
-      const { data: urlData } = supabase.storage
-        .from('product-images')
-        .getPublicUrl(fileName);
+      if (!publicUrl) {
+        throw new Error('لم يتم استلام رابط الصورة من الخادم');
+      }
 
-      console.log('🔗 الرابط العام:', urlData.publicUrl);
-
-      setPreview(urlData.publicUrl);
-      onUpload(urlData.publicUrl);
+      setPreview(publicUrl);
+      onUpload(publicUrl);
       toast.success('تم رفع الصورة بنجاح');
     } catch (error) {
       console.error('❌ خطأ في رفع الصورة:', error);
@@ -78,7 +84,6 @@ export function ImageUploader({ onUpload, currentImage, folder = 'hero-images' }
       toast.error(`فشل في رفع الصورة: ${errorMessage}`);
     } finally {
       setUploading(false);
-      // إعادة تعيين input للسماح برفع نفس الملف مرة أخرى
       if (fileInputRef.current) {
         fileInputRef.current.value = '';
       }
@@ -106,6 +111,7 @@ export function ImageUploader({ onUpload, currentImage, folder = 'hero-images' }
             }}
           />
           <button
+            type="button"
             onClick={removeImage}
             className="absolute top-2 right-2 p-2 bg-red-500 text-white rounded-full hover:bg-red-600 transition-colors"
             title="إزالة الصورة"
@@ -115,7 +121,7 @@ export function ImageUploader({ onUpload, currentImage, folder = 'hero-images' }
         </div>
       ) : (
         <div
-          onClick={() => fileInputRef.current?.click()}
+          onClick={() => !uploading && fileInputRef.current?.click()}
           className="w-full h-64 border-2 border-dashed border-gray-300 rounded-lg flex flex-col items-center justify-center cursor-pointer hover:border-[#B8956E] transition-colors bg-gray-50"
         >
           {uploading ? (
