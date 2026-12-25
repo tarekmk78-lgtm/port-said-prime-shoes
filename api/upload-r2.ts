@@ -87,6 +87,11 @@ export default async function handler(req: any, res: any) {
 
     return res.status(200).json({ key, url: `${publicBase}/${key}` });
   } catch (err: any) {
+    res.setHeader("x-r2-err-name", String(err?.name || "Error"));
+    res.setHeader(
+      "x-r2-err-code",
+      String(err?.code || err?.$metadata?.httpStatusCode || "")
+    );
     return res.status(500).json({ error: err?.message || "Upload failed" });
   }
 }
