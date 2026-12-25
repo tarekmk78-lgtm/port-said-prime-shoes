@@ -23,7 +23,7 @@ const emptyForm = {
   compare_at_price: '',
   cost_price: '',
   category_id: '',
-  brand: '', // ✅ هيبقى هنا الـ slug
+  brand: '',
   images: [] as string[],
   tags: '',
   stock_quantity: '0',
@@ -51,14 +51,14 @@ export function AdminProductForm() {
   const [loading, setLoading] = useState(isEditing);
   const [saving, setSaving] = useState(false);
   const [categories, setCategories] = useState<Category[]>([]);
-  const [brands, setBrands] = useState<any[]>([]); // ✅ إضافة حالة للماركات
+  const [brands, setBrands] = useState<any[]>([]);
   const [form, setForm] = useState(emptyForm);
   const [variants, setVariants] = useState<VariantDraft[]>([]);
   const Arrow = isRTL ? ArrowRight : ArrowLeft;
 
   useEffect(() => {
     fetchCategories();
-    fetchBrands(); // ✅ جلب الماركات عند فتح الصفحة
+    fetchBrands();
     if (isEditing) fetchProduct();
   }, [id]);
 
@@ -67,7 +67,6 @@ export function AdminProductForm() {
     setCategories(data || []);
   }
 
-  // ✅ دالة جديدة لجلب الماركات النشطة
   async function fetchBrands() {
     const { data } = await supabase
       .from('brands')
@@ -93,7 +92,7 @@ export function AdminProductForm() {
           compare_at_price: product.compare_at_price ? String(product.compare_at_price) : '',
           cost_price: product.cost_price ? String(product.cost_price) : '',
           category_id: product.category_id || '',
-          brand: product.brand || '', // ✅ تخزين الـ slug كما هو
+          brand: product.brand || '',
           images: product.images || [],
           tags: (product.tags || []).join(', '),
           stock_quantity: String(product.stock_quantity),
@@ -143,6 +142,19 @@ export function AdminProductForm() {
     setSaving(true);
 
     try {
+      const hasSupabaseImage = form.images.some((url) =>
+        url.includes('supabase.co/storage')
+      );
+      if (hasSupabaseImage) {
+        toast.error(
+          language === 'ar'
+            ? 'يوجد رابط صورة قديم من Supabase؛ أعد رفع الصورة لتُحفظ على Cloudflare R2'
+            : 'Found a legacy Supabase image URL; please re-upload to R2'
+        );
+        setSaving(false);
+        return;
+      }
+
       const payload = {
         sku: form.sku,
         name: form.name,
@@ -154,7 +166,7 @@ export function AdminProductForm() {
         compare_at_price: form.compare_at_price ? parseFloat(form.compare_at_price) : null,
         cost_price: form.cost_price ? parseFloat(form.cost_price) : null,
         category_id: form.category_id || null,
-        brand: form.brand || null, // ✅ إرسال الـ slug مباشرة
+        brand: form.brand || null,
         images: form.images,
         tags: form.tags ? form.tags.split(',').map((t) => t.trim()).filter(Boolean) : [],
         stock_quantity: parseInt(form.stock_quantity) || 0,
@@ -175,7 +187,6 @@ export function AdminProductForm() {
         productId = data.id;
       }
 
-      // Sync variants logic remains the same...
       for (const variant of variants) {
         const variantPayload = {
           product_id: productId,
@@ -254,8 +265,7 @@ export function AdminProductForm() {
             ...categories.map((c) => ({ value: c.id, label: language === 'ar' ? c.name_ar : c.name })),
           ]}
         />
-        
-        {/* ✅ تم تعديل حقل الماركة ليكون قائمة منسدلة تختار منها الـ slug مباشرة */}
+
         <div className="grid md:grid-cols-2 gap-4">
           <Select
             label={language === 'ar' ? 'العلامة التجارية' : 'Brand'}
@@ -263,9 +273,9 @@ export function AdminProductForm() {
             onChange={(e) => setForm({ ...form, brand: e.target.value })}
             options={[
               { value: '', label: language === 'ar' ? 'اختر ماركة' : 'Select Brand' },
-              ...brands.map((b) => ({ 
-                value: b.slug, 
-                label: language === 'ar' ? b.name_ar : b.name_en 
+              ...brands.map((b) => ({
+                value: b.slug,
+                label: language === 'ar' ? b.name_ar : b.name_en,
               })),
             ]}
           />
@@ -287,7 +297,12 @@ export function AdminProductForm() {
       {/* Images */}
       <div className="bg-white rounded-xl shadow-sm p-6 border border-gray-100">
         <h2 className="font-semibold text-gray-900 mb-4">{language === 'ar' ? 'صور المنتج' : 'Product Images'}</h2>
-        <ImageUploader bucket="product-images" multiple value={form.images} onChange={(urls) => setForm({ ...form, images: urls })} />
+        <ImageUploader
+          folder="products"
+          multiple
+          value={form.images}
+          onChange={(urls) => setForm({ ...form, images: urls })}
+        />
       </div>
 
       {/* Flags */}
@@ -300,11 +315,11 @@ export function AdminProductForm() {
             { key: 'is_new' as const, label: language === 'ar' ? 'وصل حديثاً' : 'New Arrival', icon: <Sparkles className="w-4 h-4 text-[#d48a9f]" /> },
             { key: 'is_bestseller' as const, label: language === 'ar' ? 'الأكثر مبيعاً' : 'Bestseller', icon: null },
           ].map((flag) => (
-            <label 
-              key={flag.key} 
+            <label
+              key={flag.key}
               className={`flex items-center gap-3 px-4 py-3 rounded-lg border cursor-pointer transition-all ${
-                form[flag.key] 
-                  ? 'border-[#d48a9f] bg-[#d48a9f]/5' 
+                form[flag.key]
+                  ? 'border-[#d48a9f] bg-[#d48a9f]/5'
                   : 'border-gray-200 hover:border-gray-300 bg-white'
               }`}
             >
