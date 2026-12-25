@@ -168,7 +168,9 @@ export function AdminCategories() {
                   </td>
                   <td className="px-4 py-3">
                     <div className="flex items-center gap-3">
-                      <img loading="lazy" decoding="async"
+                      <img
+                        loading="lazy"
+                        decoding="async"
                         src={category.image_url || 'https://placehold.co/40'}
                         className="w-10 h-10 rounded-md object-cover bg-gray-100"
                         alt=""
@@ -237,7 +239,7 @@ export function AdminCategories() {
             onChange={(e) => setForm({ ...form, slug: e.target.value })}
           />
           <ImageUploader
-            bucket="category-images"
+            bucket="categories"
             label={language === 'ar' ? 'صورة الفئة' : 'Category Image'}
             multiple={false}
             value={form.image_url ? [form.image_url] : []}
