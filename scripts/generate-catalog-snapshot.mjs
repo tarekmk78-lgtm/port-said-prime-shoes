@@ -13,20 +13,37 @@ if (!url || !key) {
 const supabase = createClient(url, key);
 
 async function run() {
-  const [productsRes, categoriesRes, bannersRes, heroRes] = await Promise.all([
+  const [productsRes, categoriesRes, bannersRes, heroRes, brandsRes] = await Promise.all([
     supabase
       .from('products')
-      .select('id, name, slug, price, image_url, brand, category_id, is_active')
+      .select('*')
       .eq('is_active', true)
       .order('created_at', { ascending: false })
-      .limit(200),
-    supabase.from('categories').select('id, name, slug, image_url').order('name'),
-    supabase.from('banners').select('id, title, image_url, link_url, is_active').eq('is_active', true),
+      .limit(500),
+    supabase
+      .from('categories')
+      .select('*')
+      .eq('is_active', true)
+      .order('sort_order', { ascending: true }),
+    supabase
+      .from('banners')
+      .select('*')
+      .eq('is_active', true)
+      .order('sort_order', { ascending: true }),
     supabase
       .from('hero_slides')
-      .select('id, title, subtitle, image_url, cta_link, sort_order')
-      .order('sort_order'),
+      .select('*')
+      .order('sort_order', { ascending: true }),
+    supabase
+      .from('brands')
+      .select('*')
+      .eq('is_active', true)
+      .order('sort_order', { ascending: true }),
   ]);
+
+  if (productsRes.error) throw productsRes.error;
+  if (categoriesRes.error) throw categoriesRes.error;
+  if (bannersRes.error) throw bannersRes.error;
 
   const snapshot = {
     generatedAt: new Date().toISOString(),
@@ -34,12 +51,21 @@ async function run() {
     categories: categoriesRes.data ?? [],
     banners: bannersRes.data ?? [],
     heroSlides: heroRes.data ?? [],
+    brands: brandsRes.data ?? [],
   };
 
   const outPath = path.join(process.cwd(), 'public', 'catalog-snapshot.json');
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
   fs.writeFileSync(outPath, JSON.stringify(snapshot), 'utf8');
-  console.log('Snapshot generated:', snapshot.products.length, 'products');
+  console.log(
+    'Snapshot generated:',
+    snapshot.products.length,
+    'products,',
+    snapshot.categories.length,
+    'categories,',
+    snapshot.brands.length,
+    'brands'
+  );
 }
 
 run().catch((err) => {
