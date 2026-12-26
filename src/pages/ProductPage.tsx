@@ -3,7 +3,7 @@ import { useParams, Link, useNavigate } from 'react-router-dom';
 import { useI18n } from '../lib/i18n';
 import { useCart } from '../lib/cart-context';
 import { useWishlist } from '../lib/wishlist-context';
-import { Product, ProductVariant, Review } from '../types';
+import { Product, ProductVariant, Review, Category } from '../types';
 import { supabase } from '../lib/supabase';
 import { formatPrice, getDiscountPercentage } from '../lib/utils';
 import { useSEO, useJsonLd, buildProductSchema, buildBreadcrumbSchema } from '../lib/seo';
@@ -18,19 +18,25 @@ import {
   ChevronRight, ChevronLeft, Check
 } from 'lucide-react';
 
+interface CatalogSnapshot {
+  generatedAt?: string;
+  products?: Product[];
+  categories?: Category[];
+}
+
 export function ProductPage() {
   const { slug } = useParams();
   const navigate = useNavigate();
   const { language, t } = useI18n();
   const { addItem } = useCart();
   const { isWishlisted, toggleWishlist } = useWishlist();
-  
+
   const [loading, setLoading] = useState(true);
   const [product, setProduct] = useState<Product | null>(null);
   const [variants, setVariants] = useState<ProductVariant[]>([]);
   const [reviews, setReviews] = useState<Review[]>([]);
   const [relatedProducts, setRelatedProducts] = useState<Product[]>([]);
-  
+
   const [selectedColor, setSelectedColor] = useState<string | null>(null);
   const [selectedSize, setSelectedSize] = useState<string | null>(null);
   const [selectedVariant, setSelectedVariant] = useState<ProductVariant | null>(null);
@@ -68,24 +74,112 @@ export function ProductPage() {
   useEffect(() => { window.scrollTo(0, 0); }, [slug]);
 
   useEffect(() => {
+    let active = true;
+
     async function fetchProduct() {
       if (!slug) return;
       setLoading(true);
+      setCurrentImage(0);
+
       try {
-        const { data: productData, error } = await supabase
-          .from('products').select('*').eq('slug', slug).eq('is_active', true).maybeSingle();
+        let productData: Product | null = null;
+        let categoryData: Category | null = null;
+        let snapshotProducts: Product[] = [];
+        let snapshotCategories: Category[] = [];
 
-        if (error || !productData) { setProduct(null); setLoading(false); return; }
+        // 1. محاولة القراءة من الـ snapshot أولاً لتقليل Egress
+        try {
+          const res = await fetch('/catalog-snapshot.json', { cache: 'default' });
+          if (res.ok) {
+            const snapshot: CatalogSnapshot = await res.json();
+            snapshotProducts = snapshot.products || [];
+            snapshotCategories = snapshot.categories || [];
 
-        let categoryData = null;
-        if (productData.category_id) {
-          const { data: catData } = await supabase.from('categories').select('id, name, name_ar, slug').eq('id', productData.category_id).maybeSingle();
-          categoryData = catData;
+            const found = snapshotProducts.find(
+              (p: any) => p.is_active !== false && (p.slug === slug || String(p.id) === String(slug))
+            );
+            if (found) {
+              productData = found;
+              if (found.category_id) {
+                categoryData =
+                  snapshotCategories.find((c: any) => String(c.id) === String(found.category_id)) || null;
+              }
+            }
+          }
+        } catch {
+          // نكمل للـ fallback من Supabase
         }
 
-        setProduct({ ...productData, category: categoryData });
+        // 2. Fallback لـ Supabase فقط إذا لم يُعثر على المنتج في الـ snapshot
+        if (!productData) {
+          const { data: dbProduct, error } = await supabase
+            .from('products')
+            .select('*')
+            .eq('slug', slug)
+            .eq('is_active', true)
+            .maybeSingle();
 
-        const { data: variantsData } = await supabase.from('product_variants').select('*').eq('product_id', productData.id);
+          if (error || !dbProduct) {
+            if (active) {
+              setProduct(null);
+              setLoading(false);
+            }
+            return;
+          }
+          productData = dbProduct;
+
+          if (dbProduct.category_id) {
+            const { data: catData } = await supabase
+              .from('categories')
+              .select('id, name, name_ar, slug')
+              .eq('id', dbProduct.category_id)
+              .maybeSingle();
+            categoryData = catData;
+          }
+        }
+
+        if (!active) return;
+
+        const fullProduct = { ...productData, category: categoryData };
+        setProduct(fullProduct);
+
+        // 3. المنتجات المشابهة من الـ snapshot أولاً، ثم fallback لـ Supabase
+        if (productData.category_id) {
+          const snapRelated = snapshotProducts
+            .filter(
+              (p: any) =>
+                p.is_active !== false &&
+                String(p.category_id) === String(productData!.category_id) &&
+                String(p.id) !== String(productData!.id)
+            )
+            .slice(0, 4)
+            .map((p: any) => {
+              const cat = snapshotCategories.find((c: any) => String(c.id) === String(p.category_id));
+              return { ...p, categories: cat || p.category };
+            });
+
+          if (snapRelated.length > 0) {
+            setRelatedProducts(snapRelated);
+          } else {
+            const { data: relatedData } = await supabase
+              .from('products')
+              .select('*, categories(name, name_ar, slug)')
+              .eq('category_id', productData.category_id)
+              .eq('is_active', true)
+              .neq('id', productData.id)
+              .limit(4);
+            if (active) setRelatedProducts(relatedData || []);
+          }
+        } else {
+          setRelatedProducts([]);
+        }
+
+        // 4. المتغيرات والمراجعات (تبقى على Supabase)
+        const { data: variantsData } = await supabase
+          .from('product_variants')
+          .select('*')
+          .eq('product_id', productData.id);
+        if (!active) return;
         setVariants(variantsData || []);
 
         const { data: reviewsData } = await supabase
@@ -95,6 +189,7 @@ export function ProductPage() {
           .eq('is_approved', true)
           .order('created_at', { ascending: false });
 
+        if (!active) return;
         if (reviewsData && reviewsData.length > 0) {
           const userIds = [...new Set(reviewsData.map((r: any) => r.user_id).filter(Boolean))];
           let profilesById: Record<string, any> = {};
@@ -105,26 +200,36 @@ export function ProductPage() {
               .in('id', userIds);
             profilesById = Object.fromEntries((profilesData || []).map((p: any) => [p.id, p]));
           }
-          setReviews(reviewsData.map((r: any) => ({ ...r, user: profilesById[r.user_id] || null })));
+          if (active) {
+            setReviews(reviewsData.map((r: any) => ({ ...r, user: profilesById[r.user_id] || null })));
+          }
         } else {
           setReviews([]);
         }
 
-        if (productData.category_id) {
-          const { data: relatedData } = await supabase.from('products').select('*, categories(name, name_ar, slug)').eq('category_id', productData.category_id).eq('is_active', true).neq('id', productData.id).limit(4);
-          setRelatedProducts(relatedData || []);
-        }
-
         if (variantsData && variantsData.length > 0) {
-          const uniqueColors = variantsData.filter((v, i, arr) => arr.findIndex((item) => item.color === v.color) === i);
+          const uniqueColors = variantsData.filter(
+            (v, i, arr) => arr.findIndex((item) => item.color === v.color) === i
+          );
           setSelectedColor(uniqueColors[0]?.color || null);
           setSelectedSize(variantsData[0]?.size || null);
           setSelectedVariant(variantsData[0] || null);
+        } else {
+          setSelectedColor(null);
+          setSelectedSize(null);
+          setSelectedVariant(null);
         }
-      } catch (error) { console.error('Error fetching product:', error); } 
-      finally { setLoading(false); }
+      } catch (error) {
+        console.error('Error fetching product:', error);
+      } finally {
+        if (active) setLoading(false);
+      }
     }
+
     fetchProduct();
+    return () => {
+      active = false;
+    };
   }, [slug]);
 
   useEffect(() => {
@@ -140,60 +245,62 @@ export function ProductPage() {
   const availableColors = variants.filter((v, i, arr) => arr.findIndex((item) => item.color === v.color) === i);
   const availableSizes = selectedColor ? variants.filter((v) => v.color === selectedColor) : [];
 
-  // ✅ دالة إضافة للسلة
   const handleAddToCart = async () => {
     if (!product) return;
-    
     const stock = selectedVariant?.stock_quantity ?? product.stock_quantity;
     if (stock <= 0) {
       toast.error(language === 'ar' ? 'المنتج غير متوفر' : 'Out of stock');
       return;
     }
-
     await addItem(product, selectedVariant, quantity);
   };
 
-  // ✅ دالة الواتساب - تنتقل لصفحة Checkout لملء البيانات
   const handleWhatsAppOrder = () => {
     if (!product) return;
-
     const stock = selectedVariant?.stock_quantity ?? product.stock_quantity;
     if (stock <= 0) {
       toast.error(language === 'ar' ? 'المنتج غير متوفر' : 'Out of stock');
       return;
     }
-
-    // الانتقال لصفحة WhatsApp Checkout مع بيانات المنتج
-    navigate('/checkout/whatsapp', { 
-      state: { 
-        product, 
-        variant: selectedVariant,
-        quantity 
-      } 
+    navigate('/checkout/whatsapp', {
+      state: { product, variant: selectedVariant, quantity },
     });
   };
 
-  if (loading) return <div className="min-h-screen pb-16"><div className="max-w-7xl mx-auto px-4 md:px-6 py-8"><ProductGridSkeleton count={1} /></div></div>;
-  if (!product) return (
-    <div className="min-h-screen flex items-center justify-center">
-      <div className="text-center">
-        <h1 className="text-2xl font-bold text-gray-900 mb-4">{language === 'ar' ? 'المنتج غير موجود' : 'Product Not Found'}</h1>
-        <Link to="/shop" className="text-amber-600 hover:underline font-medium">{language === 'ar' ? 'العودة للمتجر' : 'Back to Shop'}</Link>
+  if (loading) {
+    return (
+      <div className="min-h-screen pb-16">
+        <div className="max-w-7xl mx-auto px-4 md:px-6 py-8">
+          <ProductGridSkeleton count={1} />
+        </div>
       </div>
-    </div>
-  );
+    );
+  }
+
+  if (!product) {
+    return (
+      <div className="min-h-screen flex items-center justify-center">
+        <div className="text-center">
+          <h1 className="text-2xl font-bold text-gray-900 mb-4">
+            {language === 'ar' ? 'المنتج غير موجود' : 'Product Not Found'}
+          </h1>
+          <Link to="/shop" className="text-amber-600 hover:underline font-medium">
+            {language === 'ar' ? 'العودة للمتجر' : 'Back to Shop'}
+          </Link>
+        </div>
+      </div>
+    );
+  }
 
   const discount = product.compare_at_price ? getDiscountPercentage(product.price, product.compare_at_price) : 0;
   const name = language === 'ar' ? product.name_ar : product.name;
   const description = (language === 'ar' ? product.description_ar : product.description) || '';
-  
   const currentStock = selectedVariant?.stock_quantity ?? product.stock_quantity;
   const isOutOfStock = currentStock <= 0;
 
   return (
     <div className="min-h-screen bg-white pb-24 md:pb-16">
       <div className="max-w-7xl mx-auto px-4 md:px-6 py-6 md:py-10">
-        
         {/* Breadcrumb */}
         <nav className="flex items-center gap-2 text-sm text-gray-500 mb-8 overflow-x-auto whitespace-nowrap">
           <Link to="/" className="hover:text-black transition-colors">{language === 'ar' ? 'الرئيسية' : 'Home'}</Link>
@@ -213,7 +320,6 @@ export function ProductPage() {
 
         {/* Main Grid */}
         <div className="flex flex-col lg:grid lg:grid-cols-2 gap-10 lg:gap-16">
-          
           {/* Images Section */}
           <div className="w-full">
             <div
@@ -234,19 +340,25 @@ export function ProductPage() {
               {product.is_new && (
                 <span className="absolute top-4 right-4 px-3 py-1.5 bg-amber-500 text-black text-xs font-bold rounded-full">NEW</span>
               )}
-              
+
               {product.images && product.images.length > 1 && (
                 <>
-                  <button onClick={() => setCurrentImage((p) => (p === 0 ? product.images.length - 1 : p - 1))} className="absolute left-3 top-1/2 -translate-y-1/2 w-10 h-10 bg-white/80 backdrop-blur rounded-full shadow-md flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity hover:bg-black hover:text-white">
+                  <button
+                    onClick={() => setCurrentImage((p) => (p === 0 ? product.images.length - 1 : p - 1))}
+                    className="absolute left-3 top-1/2 -translate-y-1/2 w-10 h-10 bg-white/80 backdrop-blur rounded-full shadow-md flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity hover:bg-black hover:text-white"
+                  >
                     <ChevronLeft className="h-5 w-5" />
                   </button>
-                  <button onClick={() => setCurrentImage((p) => (p === product.images.length - 1 ? 0 : p + 1))} className="absolute right-3 top-1/2 -translate-y-1/2 w-10 h-10 bg-white/80 backdrop-blur rounded-full shadow-md flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity hover:bg-black hover:text-white">
+                  <button
+                    onClick={() => setCurrentImage((p) => (p === product.images.length - 1 ? 0 : p + 1))}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 w-10 h-10 bg-white/80 backdrop-blur rounded-full shadow-md flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity hover:bg-black hover:text-white"
+                  >
                     <ChevronRight className="h-5 w-5" />
                   </button>
                 </>
               )}
             </div>
-            
+
             {product.images && product.images.length > 1 && (
               <div className="flex gap-3 overflow-x-auto pb-2">
                 {product.images.map((image, index) => (
@@ -347,7 +459,7 @@ export function ProductPage() {
                   </button>
                 </div>
                 <span className="text-sm text-gray-500 flex items-center gap-1.5">
-                  <span className={`w-2 h-2 rounded-full ${ !isOutOfStock ? 'bg-green-500' : 'bg-red-500' }`}></span>
+                  <span className={`w-2 h-2 rounded-full ${!isOutOfStock ? 'bg-green-500' : 'bg-red-500'}`}></span>
                   {!isOutOfStock ? (language === 'ar' ? 'متوفر في المخزن' : 'In Stock') : (language === 'ar' ? 'نفذت الكمية' : 'Out of Stock')}
                 </span>
               </div>
@@ -361,31 +473,27 @@ export function ProductPage() {
                 disabled={isOutOfStock}
                 className="w-full h-14 bg-black text-white font-bold text-lg hover:bg-gray-800 transition-all rounded-xl disabled:bg-gray-300 disabled:cursor-not-allowed"
               >
-                {isOutOfStock 
-                  ? (language === 'ar' ? 'نفذت الكمية' : 'Out of Stock')
-                  : t('product.addToCart')
-                }
+                {isOutOfStock ? (language === 'ar' ? 'نفذت الكمية' : 'Out of Stock') : t('product.addToCart')}
               </Button>
-              
-              {/* ✅ زر الواتساب - ينقل لصفحة Checkout */}
+
               <button
                 onClick={handleWhatsAppOrder}
                 disabled={isOutOfStock}
                 className={`w-full h-14 font-bold text-lg rounded-xl flex items-center justify-center gap-2 transition-all ${
-                  isOutOfStock
-                    ? 'bg-gray-300 text-gray-500 cursor-not-allowed'
-                    : 'bg-green-600 text-white hover:bg-green-700 cursor-pointer'
+                  isOutOfStock ? 'bg-gray-300 text-gray-500 cursor-not-allowed' : 'bg-green-600 text-white hover:bg-green-700 cursor-pointer'
                 }`}
               >
                 <MessageCircle className="h-5 w-5" />
                 {language === 'ar' ? 'اطلب الآن عبر الواتساب' : 'Order Now via WhatsApp'}
               </button>
 
-              <Button 
-                size="lg" 
-                variant="outline" 
-                onClick={() => product && toggleWishlist(product)} 
-                className={`w-full h-14 rounded-xl flex items-center justify-center gap-2 ${product && isWishlisted(product.id) ? 'text-red-500 border-red-200 bg-red-50' : 'text-gray-700'}`}
+              <Button
+                size="lg"
+                variant="outline"
+                onClick={() => product && toggleWishlist(product)}
+                className={`w-full h-14 rounded-xl flex items-center justify-center gap-2 ${
+                  product && isWishlisted(product.id) ? 'text-red-500 border-red-200 bg-red-50' : 'text-gray-700'
+                }`}
               >
                 <Heart className={`h-5 w-5 ${product && isWishlisted(product.id) ? 'fill-current' : ''}`} />
                 {language === 'ar' ? 'أضف للمفضلة' : 'Add to Wishlist'}
@@ -424,7 +532,7 @@ export function ProductPage() {
               </button>
             ))}
           </div>
-          
+
           <div className="min-h-[200px]">
             {activeTab === 'description' && (
               <div className="prose max-w-none text-gray-700 leading-relaxed">
