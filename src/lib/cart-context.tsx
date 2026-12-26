@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useEffect, ReactNode } from 'react';
+import { createContext, useContext, useState, useEffect, useRef, ReactNode } from 'react';
 import { supabase } from './supabase';
 import { useAuth } from './auth-context';
 import { Product, ProductVariant } from '../types';
@@ -33,95 +33,169 @@ interface CartContextType {
 
 const CartContext = createContext<CartContextType | undefined>(undefined);
 
+let snapshotCachePromise: Promise<{
+  productsById: Map<string, any>;
+  categoriesById: Map<string, any>;
+} | null> | null = null;
+
+async function getSnapshotCatalogMaps() {
+  if (!snapshotCachePromise) {
+    snapshotCachePromise = fetch('/catalog-snapshot.json', { cache: 'default' })
+      .then(async (res) => {
+        if (!res.ok) return null;
+        const data = await res.json();
+        const productsById = new Map<string, any>();
+        const categoriesById = new Map<string, any>();
+
+        for (const cat of data?.categories || []) {
+          if (cat?.id !== undefined) categoriesById.set(String(cat.id), cat);
+        }
+        for (const prod of data?.products || []) {
+          if (prod?.id !== undefined) {
+            const cat =
+              prod.category_id !== undefined
+                ? categoriesById.get(String(prod.category_id)) || null
+                : null;
+            productsById.set(String(prod.id), { ...prod, categories: cat });
+          }
+        }
+        return { productsById, categoriesById };
+      })
+      .catch(() => null);
+  }
+  return snapshotCachePromise;
+}
+
 export function CartProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth();
   const [items, setItems] = useState<CartItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [couponCode, setCouponCode] = useState<string | null>(null);
   const [couponDiscount, setCouponDiscount] = useState(0);
+  const lastFetchedUserIdRef = useRef<string | null>(null);
+
+  const userId = user?.id ?? null;
 
   const itemCount = items.reduce((sum, item) => sum + item.quantity, 0);
-  const subtotal = items.reduce((sum, item) => {
-    return sum + item.price * item.quantity;
-  }, 0);
+  const subtotal = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
   const discount = couponDiscount;
   const total = subtotal - discount;
 
   useEffect(() => {
-    if (user) {
-      fetchCartItems(user.id);
+    let active = true;
+
+    if (userId) {
+      if (lastFetchedUserIdRef.current === userId) {
+        setLoading(false);
+        return;
+      }
+      lastFetchedUserIdRef.current = userId;
+      fetchCartItems(userId, () => active);
     } else {
+      lastFetchedUserIdRef.current = null;
       const savedCart = localStorage.getItem('cart');
       if (savedCart) {
         try {
           setItems(JSON.parse(savedCart));
-        } catch (e) {
+        } catch {
           localStorage.removeItem('cart');
         }
       }
       setLoading(false);
     }
-  }, [user]);
+
+    return () => {
+      active = false;
+    };
+  }, [userId]);
 
   useEffect(() => {
-    if (!user) {
+    if (!userId) {
       localStorage.setItem('cart', JSON.stringify(items));
     }
-  }, [items, user]);
+  }, [items, userId]);
 
-  const fetchCartItems = async (userId: string) => {
+  const fetchCartItems = async (targetUserId: string, isActive: () => boolean = () => true) => {
     try {
       const { data, error } = await supabase
         .from('cart_items')
         .select(`
-          *,
-          products (*, categories (*)),
+          id,
+          product_id,
+          variant_id,
+          quantity,
+          price,
           product_variants (*)
         `)
-        .eq('user_id', userId);
+        .eq('user_id', targetUserId);
 
       if (error) throw error;
+      if (!isActive()) return;
 
-      const cartItems: CartItem[] = (data || []).map((item: any) => ({
-        id: item.id,
-        product_id: item.product_id,
-        product: item.products,
-        variant_id: item.variant_id,
-        variant: item.product_variants,
-        quantity: item.quantity,
-        price: item.price,
-      }));
+      const rows = data || [];
+      const snapshotMaps = await getSnapshotCatalogMaps();
+      const missingProductIds = Array.from(
+        new Set(
+          rows
+            .map((row: any) => String(row.product_id))
+            .filter((pid) => !snapshotMaps?.productsById.has(pid))
+        )
+      );
+
+      const fallbackProductsById = new Map<string, any>();
+      if (missingProductIds.length > 0) {
+        const { data: dbProducts } = await supabase
+          .from('products')
+          .select('*, categories (*)')
+          .in('id', missingProductIds);
+        for (const prod of dbProducts || []) {
+          fallbackProductsById.set(String(prod.id), prod);
+        }
+      }
+
+      if (!isActive()) return;
+
+      const cartItems: CartItem[] = rows.map((item: any) => {
+        const pid = String(item.product_id);
+        const product =
+          snapshotMaps?.productsById.get(pid) || fallbackProductsById.get(pid) || undefined;
+
+        return {
+          id: item.id,
+          product_id: item.product_id,
+          product,
+          variant_id: item.variant_id,
+          variant: item.product_variants,
+          quantity: item.quantity,
+          price: item.price,
+        };
+      });
 
       setItems(cartItems);
     } catch (error) {
       console.error('Error fetching cart:', error);
     } finally {
-      setLoading(false);
+      if (isActive()) setLoading(false);
     }
   };
 
   const addItem = async (product: Product, variant: ProductVariant | null, quantity = 1) => {
     try {
-      // إنشاء معرف فريد للعنصر
       const cartItemId = variant ? `${product.id}-${variant.id}` : `${product.id}-default`;
-      
-      // حساب السعر النهائي
-      const finalPrice = variant 
-        ? product.price + ((variant as ProductVariant & { price_adjustment?: number }).price_adjustment || 0)
+      const finalPrice = variant
+        ? product.price +
+          ((variant as ProductVariant & { price_adjustment?: number }).price_adjustment || 0)
         : product.price;
 
-      // البحث هل العنصر موجود من قبل
-      const existingIndex = items.findIndex(item => item.id === cartItemId);
+      const existingIndex = items.findIndex((item) => item.id === cartItemId);
 
       if (existingIndex > -1) {
-        // لو موجود، زود الكمية
         const newQuantity = items[existingIndex].quantity + quantity;
         await updateQuantity(items[existingIndex].id, newQuantity);
         toast.success('تم تحديث الكمية في السلة');
         return;
       }
 
-      // إنشاء عنصر جديد
       const newItem: CartItem = {
         id: cartItemId,
         product_id: product.id,
@@ -132,7 +206,6 @@ export function CartProvider({ children }: { children: ReactNode }) {
         price: finalPrice,
       };
 
-      // حفظ في Supabase لو المستخدم مسجل دخول
       if (user) {
         try {
           const { data, error } = await supabase
@@ -144,7 +217,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
               quantity,
               price: finalPrice,
             })
-            .select()
+            .select('id')
             .single();
 
           if (!error && data) {
@@ -155,8 +228,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
         }
       }
 
-      // تحديث الـ state المحلي
-      setItems([...items, newItem]);
+      setItems((prev) => [...prev, newItem]);
       toast.success('تمت إضافة المنتج للسلة بنجاح');
     } catch (error) {
       console.error('Error adding to cart:', error);
@@ -172,7 +244,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
         console.error('Error removing from cart:', error);
       }
     }
-    setItems(items.filter((item) => item.id !== itemId));
+    setItems((prev) => prev.filter((item) => item.id !== itemId));
   };
 
   const updateQuantity = async (itemId: string, quantity: number) => {
@@ -192,10 +264,8 @@ export function CartProvider({ children }: { children: ReactNode }) {
       }
     }
 
-    setItems(
-      items.map((item) =>
-        item.id === itemId ? { ...item, quantity } : item
-      )
+    setItems((prev) =>
+      prev.map((item) => (item.id === itemId ? { ...item, quantity } : item))
     );
   };
 
@@ -240,21 +310,17 @@ export function CartProvider({ children }: { children: ReactNode }) {
       if (data.min_order_amount && subtotal < data.min_order_amount) {
         return {
           success: false,
-          message: `الحد الأدنى للطلب لتفعيل الكود هو ${data.min_order_amount} ج.م`
+          message: `الحد الأدنى للطلب لتفعيل الكود هو ${data.min_order_amount} ج.م`,
         };
       }
 
-      let discountAmount = 0;
-      if (data.type === 'percentage') {
-        discountAmount = (subtotal * data.value) / 100;
-      } else {
-        discountAmount = data.value;
-      }
+      const discountAmount =
+        data.type === 'percentage' ? (subtotal * data.value) / 100 : data.value;
 
       setCouponCode(code.toUpperCase());
       setCouponDiscount(discountAmount);
       return { success: true, message: 'تم تطبيق كود الخصم بنجاح' };
-    } catch (error) {
+    } catch {
       return { success: false, message: 'حدث خطأ أثناء تطبيق الكود' };
     }
   };
