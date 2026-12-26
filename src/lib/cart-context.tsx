@@ -124,7 +124,6 @@ export function CartProvider({ children }: { children: ReactNode }) {
           product_id,
           variant_id,
           quantity,
-          price,
           product_variants (*)
         `)
         .eq('user_id', targetUserId);
@@ -159,6 +158,8 @@ export function CartProvider({ children }: { children: ReactNode }) {
         const pid = String(item.product_id);
         const product =
           snapshotMaps?.productsById.get(pid) || fallbackProductsById.get(pid) || undefined;
+        const adjustment = Number(item.product_variants?.price_adjustment || 0);
+        const basePrice = Number(product?.price ?? 0);
 
         return {
           id: item.id,
@@ -167,7 +168,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
           variant_id: item.variant_id,
           variant: item.product_variants,
           quantity: item.quantity,
-          price: item.price,
+          price: basePrice + adjustment,
         };
       });
 
@@ -182,10 +183,11 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const addItem = async (product: Product, variant: ProductVariant | null, quantity = 1) => {
     try {
       const cartItemId = variant ? `${product.id}-${variant.id}` : `${product.id}-default`;
-      const finalPrice = variant
-        ? product.price +
-          ((variant as ProductVariant & { price_adjustment?: number }).price_adjustment || 0)
-        : product.price;
+      const finalPrice =
+        Number(product.price || 0) +
+        (variant
+          ? Number((variant as ProductVariant & { price_adjustment?: number }).price_adjustment || 0)
+          : 0);
 
       const existingIndex = items.findIndex((item) => item.id === cartItemId);
 
@@ -215,7 +217,6 @@ export function CartProvider({ children }: { children: ReactNode }) {
               product_id: product.id,
               variant_id: variant?.id || null,
               quantity,
-              price: finalPrice,
             })
             .select('id')
             .single();
