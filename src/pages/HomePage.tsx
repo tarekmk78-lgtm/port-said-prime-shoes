@@ -6,6 +6,14 @@ import { HeroSection } from '../components/home/HeroSection';
 import { Category, Banner, Product } from '../types';
 import { ArrowRight, Truck, ShieldCheck, Award, Sparkles, CreditCard, Factory, Gem, Heart } from 'lucide-react';
 
+interface CatalogSnapshot {
+  generatedAt?: string;
+  products?: Product[];
+  categories?: Category[];
+  banners?: Banner[];
+  brands?: any[];
+}
+
 export function HomePage() {
   const { language } = useI18n();
   const [categories, setCategories] = useState<Category[]>([]);
@@ -15,46 +23,114 @@ export function HomePage() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    async function fetchData() {
-      try {
-        const { data: categoriesData } = await supabase
+    let active = true;
+
+    function applyData(payload: {
+      categories?: Category[];
+      banners?: Banner[];
+      products?: Product[];
+      brands?: any[];
+    }) {
+      if (!active) return;
+
+      const activeCategories = (payload.categories || [])
+        .filter((c: any) => c.is_active !== false)
+        .sort((a: any, b: any) => (a.sort_order ?? 999) - (b.sort_order ?? 999))
+        .slice(0, 6);
+
+      const activeBanners = (payload.banners || [])
+        .filter((b: any) => b.is_active !== false)
+        .sort((a: any, b: any) => (a.sort_order ?? 999) - (b.sort_order ?? 999));
+
+      const freshProducts = (payload.products || [])
+        .filter((p: any) => p.is_active !== false && p.is_new === true)
+        .sort(
+          (a: any, b: any) =>
+            new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
+        )
+        .slice(0, 10);
+
+      const activeBrands = (payload.brands || [])
+        .filter((br: any) => br.is_active !== false)
+        .sort((a: any, b: any) => (a.sort_order ?? 999) - (b.sort_order ?? 999));
+
+      setCategories(activeCategories);
+      setBanners(activeBanners);
+      setNewArrivals(freshProducts);
+      setBrands(activeBrands);
+    }
+
+    async function fetchFromSupabaseFallback() {
+      const [categoriesRes, bannersRes, newArrivalsRes, brandsRes] = await Promise.all([
+        supabase
           .from('categories')
           .select('*')
           .eq('is_active', true)
           .order('sort_order', { ascending: true })
-          .limit(6);
-
-        const { data: bannersData } = await supabase
+          .limit(6),
+        supabase
           .from('banners')
           .select('*')
           .eq('is_active', true)
-          .order('sort_order', { ascending: true });
-
-        const { data: newArrivalsData } = await supabase
+          .order('sort_order', { ascending: true }),
+        supabase
           .from('products')
           .select('*')
           .eq('is_active', true)
-          .eq('is_new', true) // ✅ جلب المنتجات الجديدة فقط
+          .eq('is_new', true)
           .order('created_at', { ascending: false })
-          .limit(10);
-
-        const { data: brandsData } = await supabase
+          .limit(10),
+        supabase
           .from('brands')
           .select('*')
           .eq('is_active', true)
-          .order('sort_order', { ascending: true });
+          .order('sort_order', { ascending: true }),
+      ]);
 
-        setCategories(categoriesData || []);
-        setBanners(bannersData || []);
-        setNewArrivals(newArrivalsData || []);
-        setBrands(brandsData || []);
+      applyData({
+        categories: categoriesRes.data || [],
+        banners: bannersRes.data || [],
+        products: newArrivalsRes.data || [],
+        brands: brandsRes.data || [],
+      });
+    }
+
+    async function fetchData() {
+      try {
+        const res = await fetch('/catalog-snapshot.json', { cache: 'default' });
+        if (!res.ok) {
+          await fetchFromSupabaseFallback();
+          return;
+        }
+
+        const snapshot: CatalogSnapshot = await res.json();
+        const hasSnapshotItems =
+          (snapshot.products && snapshot.products.length > 0) ||
+          (snapshot.categories && snapshot.categories.length > 0) ||
+          (snapshot.banners && snapshot.banners.length > 0);
+
+        if (!hasSnapshotItems) {
+          await fetchFromSupabaseFallback();
+          return;
+        }
+
+        applyData(snapshot);
       } catch (error) {
-        console.error('Error fetching data:', error);
+        console.error('Snapshot fetch failed, falling back to Supabase:', error);
+        try {
+          await fetchFromSupabaseFallback();
+        } catch (fallbackError) {
+          console.error('Error fetching data:', fallbackError);
+        }
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     }
+
     fetchData();
+    return () => {
+      active = false;
+    };
   }, []);
 
   // بيانات الشريط المتحرك
@@ -68,7 +144,6 @@ export function HomePage() {
 
   return (
     <div className="min-h-screen bg-white">
-      
       {/* 1. Hero Section */}
       <HeroSection />
 
@@ -101,8 +176,8 @@ export function HomePage() {
               {language === 'ar' ? 'تسوق حسب الفئة' : 'Shop by Category'}
             </h2>
             <p className="text-gray-600 max-w-2xl mx-auto text-sm md:text-base">
-              {language === 'ar' 
-                ? 'اكتشف مجموعتنا الواسعة من الأحذية العالمية المستوردة' 
+              {language === 'ar'
+                ? 'اكتشف مجموعتنا الواسعة من الأحذية العالمية المستوردة'
                 : 'Discover our wide range of imported premium footwear'}
             </p>
           </div>
@@ -117,7 +192,8 @@ export function HomePage() {
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 md:gap-4">
               {categories.map((category) => {
                 const categoryName = language === 'ar' ? category.name_ar : category.name;
-                const categoryDescription = language === 'ar' ? (category.description_ar || '') : (category.description || '');
+                const categoryDescription =
+                  language === 'ar' ? category.description_ar || '' : category.description || '';
 
                 return (
                   <Link
@@ -134,12 +210,14 @@ export function HomePage() {
                       />
                     ) : (
                       <div className="w-full h-full bg-gray-200 flex items-center justify-center">
-                        <span className="text-gray-500 text-sm md:text-base font-medium">{categoryName}</span>
+                        <span className="text-gray-500 text-sm md:text-base font-medium">
+                          {categoryName}
+                        </span>
                       </div>
                     )}
-                    
+
                     <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent opacity-90 group-hover:opacity-100 transition-opacity" />
-                    
+
                     <div className="absolute bottom-0 left-0 right-0 p-3 md:p-4 text-white">
                       <h3 className="text-sm md:text-base lg:text-lg font-bold mb-1 leading-tight">
                         {categoryName}
@@ -188,8 +266,8 @@ export function HomePage() {
               {language === 'ar' ? 'وصل حديثاً' : 'New Arrivals'}
             </h2>
             <p className="text-gray-600 max-w-2xl mx-auto text-sm md:text-base">
-              {language === 'ar' 
-                ? 'اكتشف أحدث تشكيلاتنا من الأحذية الفاخرة' 
+              {language === 'ar'
+                ? 'اكتشف أحدث تشكيلاتنا من الأحذية الفاخرة'
                 : 'Discover our latest collection of premium footwear'}
             </p>
           </div>
@@ -205,15 +283,19 @@ export function HomePage() {
               {newArrivals.map((product) => {
                 const productName = language === 'ar' ? product.name_ar : product.name;
                 const productPrice = product.price || 0;
-                
+
                 const oldPrice = product.compare_at_price || null;
                 const hasDiscount = oldPrice && oldPrice > productPrice;
-                const discountPercent = hasDiscount ? Math.round(((oldPrice - productPrice) / oldPrice) * 100) : null;
-                
-                const badge = product.is_new 
-                  ? (language === 'ar' ? 'جديد' : 'New') 
-                  : discountPercent 
-                    ? `-${discountPercent}%` 
+                const discountPercent = hasDiscount
+                  ? Math.round(((oldPrice - productPrice) / oldPrice) * 100)
+                  : null;
+
+                const badge = product.is_new
+                  ? language === 'ar'
+                    ? 'جديد'
+                    : 'New'
+                  : discountPercent
+                    ? `-${discountPercent}%`
                     : null;
 
                 return (
@@ -235,20 +317,25 @@ export function HomePage() {
                           <span className="text-gray-400 text-xs">No Image</span>
                         </div>
                       )}
-                      
+
                       {badge && (
-                        <span className={`absolute top-2 right-2 text-white text-[10px] px-2 py-1 rounded-full font-semibold ${
-                          badge.includes('%') ? 'bg-red-500' : 'bg-amber-500'
-                        }`}>
+                        <span
+                          className={`absolute top-2 right-2 text-white text-[10px] px-2 py-1 rounded-full font-semibold ${
+                            badge.includes('%') ? 'bg-red-500' : 'bg-amber-500'
+                          }`}
+                        >
                           {badge}
                         </span>
                       )}
-                      
-                      <button className="absolute top-2 left-2 p-1.5 bg-white rounded-full shadow-md opacity-0 group-hover:opacity-100 transition-opacity hover:bg-red-50">
+
+                      <button
+                        type="button"
+                        className="absolute top-2 left-2 p-1.5 bg-white rounded-full shadow-md opacity-0 group-hover:opacity-100 transition-opacity hover:bg-red-50"
+                      >
                         <Heart className="w-3.5 h-3.5 text-gray-600" />
                       </button>
                     </div>
-                    
+
                     <div className="p-2.5 md:p-3">
                       <h3 className="font-medium text-gray-900 text-xs md:text-sm mb-1.5 line-clamp-2 leading-tight min-h-[2rem]">
                         {productName}
@@ -295,31 +382,42 @@ export function HomePage() {
         </div>
       </section>
 
-      {/* ✅ 5. Banners Section (تم نقله هنا ليكون قبل الماركات) */}
-           {/* ✅ 5. Banners Section (تم تعديل الروابط لتكون ذكية حسب نوع البانر) */}
+      {/* ✅ 5. Banners Section */}
       {banners.length > 0 && (
         <section className="py-12 md:py-16 bg-white">
           <div className="max-w-7xl mx-auto px-4 md:px-6">
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
               {banners.map((banner) => {
                 const bannerTitle = language === 'ar' ? banner.title_ar : banner.title;
-                const bannerSubtitle = language === 'ar' ? (banner.subtitle_ar || '') : (banner.subtitle || '');
-                const buttonText = language === 'ar' ? (banner.button_text_ar || 'اكتشف المزيد') : (banner.button_text || 'Discover More');
+                const bannerSubtitle =
+                  language === 'ar' ? banner.subtitle_ar || '' : banner.subtitle || '';
+                const buttonText =
+                  language === 'ar'
+                    ? banner.button_text_ar || 'اكتشف المزيد'
+                    : banner.button_text || 'Discover More';
 
                 // ✅ تحديد الرابط الذكي بناءً على نوع البانر أو عنوانه
-                let bannerLink = '/shop'; // الرابط الافتراضي
+                let bannerLink = '/shop';
                 if (banner.link_url) {
                   bannerLink = banner.link_url;
-                } else if (banner.position === 'sale' || banner.title_ar?.includes('خصم') || banner.title?.toLowerCase().includes('sale')) {
-                  bannerLink = '/shop?filter=sale'; // توجيه لصفحة العروض
-                } else if (banner.position === 'new' || banner.title_ar?.includes('جديد') || banner.title?.toLowerCase().includes('new')) {
-                  bannerLink = '/shop?filter=new'; // توجيه لصفحة وصل حديثاً
+                } else if (
+                  banner.position === 'sale' ||
+                  banner.title_ar?.includes('خصم') ||
+                  banner.title?.toLowerCase().includes('sale')
+                ) {
+                  bannerLink = '/shop?filter=sale';
+                } else if (
+                  banner.position === 'new' ||
+                  banner.title_ar?.includes('جديد') ||
+                  banner.title?.toLowerCase().includes('new')
+                ) {
+                  bannerLink = '/shop?filter=new';
                 }
 
                 return (
                   <Link
                     key={banner.id}
-                    to={bannerLink} // ✅ استخدام الرابط الذكي هنا
+                    to={bannerLink}
                     className="relative overflow-hidden rounded-2xl shadow-sm group h-72 md:h-80"
                   >
                     <img
@@ -329,7 +427,7 @@ export function HomePage() {
                       loading="lazy"
                     />
                     <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/30 to-transparent" />
-                    
+
                     <div className="absolute inset-0 flex flex-col justify-end p-6 md:p-8">
                       {banner.position === 'sale' && (
                         <span className="absolute top-4 right-4 px-3 py-1 bg-amber-500 text-black text-xs font-bold rounded-full uppercase tracking-wider">
@@ -357,7 +455,7 @@ export function HomePage() {
         </section>
       )}
 
-      {/* ✅ 6. تسوق حسب الماركة (تم نقله هنا ليكون بعد البنرات مباشرة) */}
+      {/* ✅ 6. تسوق حسب الماركة */}
       <section className="py-12 md:py-16 bg-gray-50">
         <div className="max-w-7xl mx-auto px-4 md:px-6">
           <div className="text-center mb-8 md:mb-12">
@@ -369,8 +467,8 @@ export function HomePage() {
               {language === 'ar' ? 'تسوق حسب الماركة' : 'Shop by Brand'}
             </h2>
             <p className="text-gray-600 max-w-2xl mx-auto text-sm md:text-base">
-              {language === 'ar' 
-                ? 'أفضل الماركات العالمية في مكان واحد' 
+              {language === 'ar'
+                ? 'أفضل الماركات العالمية في مكان واحد'
                 : 'The best global brands in one place'}
             </p>
           </div>
@@ -434,7 +532,6 @@ export function HomePage() {
             {language === 'ar' ? 'لماذا تختارنا؟' : 'Why Choose Us?'}
           </h2>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-8 md:gap-12">
-            
             <div className="p-6 rounded-2xl hover:bg-gray-50 transition-colors duration-300">
               <div className="w-16 h-16 mx-auto mb-6 rounded-full bg-black flex items-center justify-center">
                 <Award className="w-8 h-8 text-amber-500" />
@@ -443,8 +540,8 @@ export function HomePage() {
                 {language === 'ar' ? 'ماركات عالمية أصلية' : 'Authentic Global Brands'}
               </h3>
               <p className="text-gray-600 leading-relaxed">
-                {language === 'ar' 
-                  ? 'نستورد لك أفضل الماركات العالمية بضمان الأصالة والجودة العالية' 
+                {language === 'ar'
+                  ? 'نستورد لك أفضل الماركات العالمية بضمان الأصالة والجودة العالية'
                   : 'We import the best global brands with guaranteed authenticity and high quality'}
               </p>
             </div>
@@ -457,8 +554,8 @@ export function HomePage() {
                 {language === 'ar' ? 'شحن سريع وآمن' : 'Fast & Secure Shipping'}
               </h3>
               <p className="text-gray-600 leading-relaxed">
-                {language === 'ar' 
-                  ? 'توصيل سريع لجميع محافظات مصر مع شحن مجاني للطلبات المميزة' 
+                {language === 'ar'
+                  ? 'توصيل سريع لجميع محافظات مصر مع شحن مجاني للطلبات المميزة'
                   : 'Fast delivery to all Egyptian governorates with free shipping on premium orders'}
               </p>
             </div>
@@ -471,16 +568,14 @@ export function HomePage() {
                 {language === 'ar' ? 'ضمان استرجاع 14 يوم' : '14-Day Return Guarantee'}
               </h3>
               <p className="text-gray-600 leading-relaxed">
-                {language === 'ar' 
-                  ? 'تسوق بثقة تامة مع سياسة استرجاع واستبدال مرنة خلال 14 يوماً' 
+                {language === 'ar'
+                  ? 'تسوق بثقة تامة مع سياسة استرجاع واستبدال مرنة خلال 14 يوماً'
                   : 'Shop with complete confidence with our flexible 14-day return and exchange policy'}
               </p>
             </div>
-
           </div>
         </div>
       </section>
-
     </div>
   );
 }
