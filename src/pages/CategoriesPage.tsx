@@ -7,6 +7,11 @@ import { supabase } from '../lib/supabase';
 import { ArrowRight } from 'lucide-react';
 import { useSEO } from '../lib/seo';
 
+interface CatalogSnapshot {
+  generatedAt?: string;
+  categories?: Category[];
+}
+
 export function CategoriesPage() {
   const { language, isRTL } = useI18n();
 
@@ -22,21 +27,49 @@ export function CategoriesPage() {
   const [categories, setCategories] = useState<Category[]>([]);
 
   useEffect(() => {
+    let active = true;
+
+    function prepareCategories(items: Category[]): Category[] {
+      return items
+        .filter((c: any) => c.is_active !== false)
+        .sort((a: any, b: any) => (a.sort_order ?? 999) - (b.sort_order ?? 999));
+    }
+
     async function fetchCategories() {
       try {
+        // 1. محاولة القراءة من الـ snapshot أولاً لتقليل Egress
+        try {
+          const res = await fetch('/catalog-snapshot.json', { cache: 'default' });
+          if (res.ok) {
+            const snapshot: CatalogSnapshot = await res.json();
+            if (Array.isArray(snapshot.categories) && snapshot.categories.length > 0) {
+              const sorted = prepareCategories(snapshot.categories);
+              if (active) setCategories(sorted);
+              return;
+            }
+          }
+        } catch {
+          // نكمل للـ fallback من Supabase
+        }
+
+        // 2. Fallback لـ Supabase فقط إذا لم يتوفر snapshot صالح
         const { data } = await supabase
           .from('categories')
           .select('*')
           .eq('is_active', true)
           .order('sort_order');
-        setCategories(data || []);
+        if (active) setCategories(data || []);
       } catch (error) {
         console.error('Error fetching categories:', error);
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     }
+
     fetchCategories();
+    return () => {
+      active = false;
+    };
   }, []);
 
   return (
@@ -81,8 +114,13 @@ export function CategoriesPage() {
                   to={`/shop?category=${category.slug}`}
                   className="group relative aspect-[3/4] rounded-sm overflow-hidden block"
                 >
-                  <img loading="lazy" decoding="async"
-                    src={category.image_url || 'https://images.unsplash.com/photo-1460353581641-37baddab0f0?q=80&w=600'}
+                  <img
+                    loading="lazy"
+                    decoding="async"
+                    src={
+                      category.image_url ||
+                      'https://images.unsplash.com/photo-1460353581641-37baddab0f0?q=80&w=600'
+                    }
                     alt={language === 'ar' ? category.name_ar : category.name}
                     className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-110"
                   />
