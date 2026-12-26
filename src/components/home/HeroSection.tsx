@@ -18,8 +18,14 @@ interface HeroSlide {
   button_text_ar: string;
   button_text_en: string;
   button_link: string;
-  display_order: number;
-  is_active: boolean;
+  display_order?: number;
+  sort_order?: number;
+  is_active?: boolean;
+}
+
+interface CatalogSnapshot {
+  generatedAt?: string;
+  heroSlides?: HeroSlide[];
 }
 
 export function HeroSection() {
@@ -30,7 +36,55 @@ export function HeroSection() {
   const [isPlaying, setIsPlaying] = useState(true);
 
   useEffect(() => {
+    let active = true;
+
+    function prepareSlides(items: HeroSlide[]): HeroSlide[] {
+      return items
+        .filter((s: any) => s.is_active !== false)
+        .sort(
+          (a: any, b: any) =>
+            (a.display_order ?? a.sort_order ?? 999) -
+            (b.display_order ?? b.sort_order ?? 999)
+        );
+    }
+
+    async function fetchSlides() {
+      try {
+        // 1. محاولة القراءة من الـ snapshot أولاً لتقليل Egress
+        try {
+          const res = await fetch('/catalog-snapshot.json', { cache: 'default' });
+          if (res.ok) {
+            const snapshot: CatalogSnapshot = await res.json();
+            if (Array.isArray(snapshot.heroSlides) && snapshot.heroSlides.length > 0) {
+              const sorted = prepareSlides(snapshot.heroSlides);
+              if (active) setSlides(sorted);
+              return;
+            }
+          }
+        } catch {
+          // نكمل للـ fallback من Supabase
+        }
+
+        // 2. Fallback لـ Supabase فقط إذا لم يتوفر snapshot صالح
+        const { data, error } = await supabase
+          .from('hero_slides')
+          .select('*')
+          .eq('is_active', true)
+          .order('display_order', { ascending: true });
+
+        if (error) throw error;
+        if (active) setSlides(data || []);
+      } catch (error) {
+        console.error('Error fetching slides:', error);
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+
     fetchSlides();
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -40,24 +94,6 @@ export function HeroSection() {
     }, 6000);
     return () => clearInterval(interval);
   }, [slides.length, isPlaying]);
-
-  const fetchSlides = async () => {
-    try {
-      const { data, error } = await supabase
-        .from('hero_slides')
-        .select('*')
-        .eq('is_active', true)
-        .order('display_order', { ascending: true });
-
-      if (error) throw error;
-      console.log('Hero slides loaded:', data);
-      setSlides(data || []);
-    } catch (error) {
-      console.error('Error fetching slides:', error);
-    } finally {
-      setLoading(false);
-    }
-  };
 
   const nextSlide = () => setCurrentSlide((prev) => (prev + 1) % slides.length);
   const prevSlide = () => setCurrentSlide((prev) => (prev - 1 + slides.length) % slides.length);
@@ -79,7 +115,6 @@ export function HeroSection() {
     return slide.media_url;
   };
 
-  // ✅ حماية من الأخطاء
   if (loading) {
     return <div className="relative h-[280px] sm:h-[350px] md:h-[400px] lg:h-[450px] bg-gray-950" />;
   }
@@ -99,11 +134,9 @@ export function HeroSection() {
     );
   }
 
-  // ✅ التأكد من إن currentSlide ضمن النطاق
   const safeCurrentSlide = Math.min(currentSlide, slides.length - 1);
   const currentSlideData = slides[safeCurrentSlide];
-  
-  // ✅ حماية من القيم undefined
+
   if (!currentSlideData) {
     return <div className="h-[280px] bg-gray-900" />;
   }
@@ -147,12 +180,14 @@ export function HeroSection() {
                 ) : null}
               </div>
             )}
-            
-            <div className={`absolute inset-0 bg-gradient-to-t from-black/80 via-black/30 to-black/50 md:bg-gradient-to-b md:from-black/20 ${
-              isAr 
-                ? 'md:bg-gradient-to-l md:from-black/85 md:via-black/40 md:to-transparent' 
-                : 'md:bg-gradient-to-r md:from-black/85 md:via-black/40 md:to-transparent'
-            }`} />
+
+            <div
+              className={`absolute inset-0 bg-gradient-to-t from-black/80 via-black/30 to-black/50 md:bg-gradient-to-b md:from-black/20 ${
+                isAr
+                  ? 'md:bg-gradient-to-l md:from-black/85 md:via-black/40 md:to-transparent'
+                  : 'md:bg-gradient-to-r md:from-black/85 md:via-black/40 md:to-transparent'
+              }`}
+            />
           </div>
         ))}
       </div>
@@ -161,7 +196,9 @@ export function HeroSection() {
         <div className="max-w-7xl mx-auto px-4 md:px-6">
           <div className="flex items-center justify-center gap-4 text-white/90 text-[10px] md:text-xs tracking-wider">
             <span>
-              {isAr ? 'شحن مجاني لجميع الطلبات | ضمان استرجاع 14 يوم' : 'Free Shipping on All Orders | 14-Day Return Guarantee'}
+              {isAr
+                ? 'شحن مجاني لجميع الطلبات | ضمان استرجاع 14 يوم'
+                : 'Free Shipping on All Orders | 14-Day Return Guarantee'}
             </span>
           </div>
         </div>
@@ -228,11 +265,7 @@ export function HeroSection() {
             onClick={togglePlay}
             className="md:hidden absolute bottom-3 right-3 sm:right-4 z-20 p-2 bg-black/10 hover:bg-black/40 border border-white/10 rounded-full text-white/60 hover:text-white transition-all"
           >
-            {isPlaying ? (
-              <Pause className="w-4 h-4" />
-            ) : (
-              <Play className="w-4 h-4" />
-            )}
+            {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
           </button>
         </>
       )}
