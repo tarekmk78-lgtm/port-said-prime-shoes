@@ -1,12 +1,18 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useI18n } from '../lib/i18n';
-import { Product } from '../types';
+import { Product, Category } from '../types';
 import { supabase } from '../lib/supabase';
 import { ProductCard } from '../components/product/ProductCard';
 import { ProductGridSkeleton } from '../components/ui/Skeleton';
 import { Tag, ArrowRight } from 'lucide-react';
 import { useSEO } from '../lib/seo';
+
+interface CatalogSnapshot {
+  generatedAt?: string;
+  products?: Product[];
+  categories?: Category[];
+}
 
 export function OffersPage() {
   const { language, isRTL } = useI18n();
@@ -23,8 +29,50 @@ export function OffersPage() {
   const [products, setProducts] = useState<Product[]>([]);
 
   useEffect(() => {
+    let active = true;
+
+    function filterOffers(items: Product[], categoriesList: Category[] = []): Product[] {
+      const categoryById = new Map<string, Category>();
+      for (const cat of categoriesList) {
+        categoryById.set(String(cat.id), cat);
+      }
+
+      return items
+        .filter((p: any) => {
+          if (p.is_active === false) return false;
+          const compareAt = p.compare_at_price;
+          return compareAt !== null && compareAt !== undefined && Number(compareAt) > 0;
+        })
+        .sort(
+          (a: any, b: any) =>
+            new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
+        )
+        .map((p: any) => ({
+          ...p,
+          categories:
+            p.categories ||
+            (p.category_id ? categoryById.get(String(p.category_id)) || null : null),
+        }));
+    }
+
     async function fetchOffers() {
       try {
+        // 1. محاولة القراءة من الـ snapshot أولاً لتقليل Egress
+        try {
+          const res = await fetch('/catalog-snapshot.json', { cache: 'default' });
+          if (res.ok) {
+            const snapshot: CatalogSnapshot = await res.json();
+            if (Array.isArray(snapshot.products) && snapshot.products.length > 0) {
+              const offers = filterOffers(snapshot.products, snapshot.categories || []);
+              if (active) setProducts(offers);
+              return;
+            }
+          }
+        } catch {
+          // نكمل للـ fallback من Supabase
+        }
+
+        // 2. Fallback لـ Supabase فقط إذا لم يتوفر snapshot صالح
         const { data, error } = await supabase
           .from('products')
           .select('*, categories(*)')
@@ -33,14 +81,18 @@ export function OffersPage() {
           .gt('compare_at_price', 0)
           .order('created_at', { ascending: false });
         if (error) throw error;
-        setProducts(data || []);
+        if (active) setProducts(data || []);
       } catch (error) {
         console.error('Error fetching offers:', error);
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     }
+
     fetchOffers();
+    return () => {
+      active = false;
+    };
   }, []);
 
   return (
@@ -48,7 +100,9 @@ export function OffersPage() {
       {/* Hero banner */}
       <div className="relative bg-ink py-16 md:py-24 overflow-hidden">
         <div className="absolute inset-0 opacity-20">
-          <img loading="lazy" decoding="async"
+          <img
+            loading="lazy"
+            decoding="async"
             src="https://images.unsplash.com/photo-1549298916-b23d1d5995a6?q=80&w=1600"
             alt=""
             className="w-full h-full object-cover"
