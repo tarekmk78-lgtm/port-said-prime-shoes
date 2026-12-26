@@ -210,19 +210,25 @@ export function CartProvider({ children }: { children: ReactNode }) {
 
       if (user) {
         try {
-          const { data, error } = await supabase
-            .from('cart_items')
-            .insert({
-              user_id: user.id,
-              product_id: product.id,
-              variant_id: variant?.id || null,
-              quantity,
-            })
-            .select('id')
-            .single();
+          const {
+            data: { session },
+          } = await supabase.auth.getSession();
 
-          if (!error && data) {
-            newItem.id = data.id;
+          if (session?.user?.id) {
+            const { data, error } = await supabase
+              .from('cart_items')
+              .insert({
+                user_id: session.user.id,
+                product_id: product.id,
+                variant_id: variant?.id || null,
+                quantity,
+              })
+              .select('id')
+              .single();
+
+            if (!error && data) {
+              newItem.id = data.id;
+            }
           }
         } catch (err) {
           console.error('Supabase save error:', err);
@@ -240,7 +246,16 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const removeItem = async (itemId: string) => {
     if (user) {
       try {
-        await supabase.from('cart_items').delete().eq('id', itemId);
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+        if (session?.user?.id) {
+          await supabase
+            .from('cart_items')
+            .delete()
+            .eq('id', itemId)
+            .eq('user_id', session.user.id);
+        }
       } catch (error) {
         console.error('Error removing from cart:', error);
       }
@@ -256,10 +271,16 @@ export function CartProvider({ children }: { children: ReactNode }) {
 
     if (user) {
       try {
-        await supabase
-          .from('cart_items')
-          .update({ quantity, updated_at: new Date().toISOString() })
-          .eq('id', itemId);
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+        if (session?.user?.id) {
+          await supabase
+            .from('cart_items')
+            .update({ quantity, updated_at: new Date().toISOString() })
+            .eq('id', itemId)
+            .eq('user_id', session.user.id);
+        }
       } catch (error) {
         console.error('Error updating cart:', error);
       }
@@ -273,7 +294,12 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const clearCart = async () => {
     if (user) {
       try {
-        await supabase.from('cart_items').delete().eq('user_id', user.id);
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+        if (session?.user?.id) {
+          await supabase.from('cart_items').delete().eq('user_id', session.user.id);
+        }
       } catch (error) {
         console.error('Error clearing cart:', error);
       }
